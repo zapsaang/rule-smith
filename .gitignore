@@ -1,0 +1,28 @@
+# Unignore project documentation (overriding global gitignore)
+!docs/
+!docs/**
+
+# Test cases (local only)
+test_case/
+
+# Binaries and build artifacts
+rulesmith
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Runtime output and caches
+out/
+cache/
+last_run.json
+tmp/
+
+# OS and Editor metadata
+.DS_Store
+__MACOSX/
+*.swp
+*~
+.idea/
+.vscode/
