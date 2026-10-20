@@ -63,7 +63,3 @@ out     = "results/rules/AD_RuleSet_Integrated.list"
 * `internal/render`：6 类产物及订阅直通格式生成。
 * `internal/publish`：全量树准备、原子符号链接切换与旧版本保留。
 * `test/`：端到端（E2E）集成测试。
-
-详细规范与方案请参考：
-- [RuleSmith 实施方案](docs/rulesmith.md)
-- [现状审计与功能点](docs/feature-inventory.md)

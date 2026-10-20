@@ -1,6 +1,5 @@
-# Unignore project documentation (overriding global gitignore)
-!docs/
-!docs/**
+# Documentation (local only)
+docs/
 
 # Test cases (local only)
 test_case/
