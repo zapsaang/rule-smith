@@ -1,0 +1,64 @@
+[general]
+data        = "/data"
+interval    = "30m"
+concurrency = 4
+timeout     = "20s"
+log_level   = "info"
+user_agent  = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+[ua.loon]
+user_agent = "Loon/3.2.1 (iPhone; iOS 17.5)"
+
+[[source]]
+id     = "ad-list"
+url    = "https://raw.githubusercontent.com/GeQ1an/Rules/master/QuantumultX/Filter/AdBlock.list"
+expect = "ruleset"
+
+[[source]]
+id     = "local-rules"
+file   = "local/my.list"
+
+[[target]]
+id      = "ad-copy"
+kind    = "copy"
+sources = ["ad-list"]
+out     = "res/ad/upstream.txt"
+
+[[target]]
+id      = "ad-rules"
+kind    = "ruleset"
+sources = ["ad-list", "local-rules"]
+action  = "REJECT"
+out     = "results/rules/AD_RuleSet_Integrated.list"
+
+[[target]]
+id      = "ad-clash"
+kind    = "clash-provider"
+sources = ["ad-list", "local-rules"]
+out     = "results/clash/AD_RuleSet_Provider.yaml"
+
+[[target]]
+id      = "ad-domainset"
+kind    = "domainset"
+sources = ["ad-list", "local-rules"]
+out     = "results/domainset/AD_RuleSet_domainset.txt"
+
+[[target]]
+id      = "ad-mrs"
+kind    = "mrs"
+sources = ["ad-domainset"]
+out     = "results/domainset/AD_RuleSet_domainset.mrs"
+
+[[target]]
+id         = "ad-other"
+kind       = "ruleset"
+sources    = ["ad-list", "local-rules"]
+skip_types = ["DOMAIN", "DOMAIN-SUFFIX"]
+out        = "results/other-rules/AD_RuleSet_other.txt"
+
+[[target]]
+id      = "adg"
+kind    = "adguard"
+sources = ["ad-list", "local-rules"]
+exclude = "local/adg_exclude.list"
+out     = "results/adguard/dns_filter.list"
