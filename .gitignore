@@ -6,7 +6,7 @@
 test_case/
 
 # Binaries and build artifacts
-rulesmith
+/rulesmith
 *.exe
 *.exe~
 *.dll
