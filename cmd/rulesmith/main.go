@@ -31,6 +31,8 @@ func main() {
 		runBuild(os.Args[2:])
 	case "run":
 		runDaemon(os.Args[2:])
+	case "check":
+		runCheck(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("RuleSmith %s\n", version)
 	default:
@@ -46,11 +48,13 @@ func printUsage() {
 Usage:
   rulesmith build [--config=PATH] [--force=SOURCE_ID]
   rulesmith run   [--config=PATH]
+  rulesmith check [--config=PATH]
   rulesmith version
 
 Commands:
   build    Execute a single build and exit
   run      Run in background loop with periodic interval
+  check    Validate configuration syntax and local files
   version  Display version info
 `)
 }
@@ -98,10 +102,28 @@ func loadConfigOrExit(configPath string) *config.Config {
 	return cfg
 }
 
+type forceFlag struct {
+	target string
+}
+
+func (f *forceFlag) String() string {
+	return f.target
+}
+
+func (f *forceFlag) Set(s string) error {
+	f.target = s
+	return nil
+}
+
+func (f *forceFlag) IsBoolFlag() bool {
+	return true
+}
+
 func runBuild(args []string) {
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	configPath := fs.String("config", "", "Path to rulesmith.toml")
-	force := fs.Bool("force", false, "Force bypass volume guardrail")
+	var force forceFlag
+	fs.Var(&force, "force", "Force bypass volume guardrail for a specific source ID (or all sources)")
 	_ = fs.Parse(args)
 
 	cfg := loadConfigOrExit(*configPath)
@@ -118,7 +140,7 @@ func runBuild(args []string) {
 		cancel()
 	}()
 
-	meta, err := eng.Build(ctx, *force)
+	meta, err := eng.Build(ctx, force.target)
 	if err != nil {
 		slog.Error("build failed", "error", err)
 		os.Exit(1)
@@ -144,7 +166,7 @@ func runDaemon(args []string) {
 	slog.Info("starting RuleSmith daemon", "interval", cfg.General.Interval)
 
 	// Execute initial run immediately
-	if _, err := eng.Build(ctx, false); err != nil {
+	if _, err := eng.Build(ctx, ""); err != nil {
 		slog.Error("initial build cycle failed", "error", err)
 	}
 
@@ -158,9 +180,31 @@ func runDaemon(args []string) {
 			return
 		case <-ticker.C:
 			slog.Info("triggering scheduled build cycle")
-			if _, err := eng.Build(ctx, false); err != nil {
+			if _, err := eng.Build(ctx, ""); err != nil {
 				slog.Error("scheduled build cycle failed", "error", err)
 			}
 		}
 	}
+}
+
+func runCheck(args []string) {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	configPath := fs.String("config", "", "Path to rulesmith.toml")
+	_ = fs.Parse(args)
+
+	cfg := loadConfigOrExit(*configPath)
+
+	if err := cfg.CheckLocalFiles(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: local file check failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	localCount := 0
+	for _, s := range cfg.Sources {
+		if s.File != "" {
+			localCount++
+		}
+	}
+
+	fmt.Printf("Configuration and local files valid: %d sources (%d local), %d targets\n", len(cfg.Sources), localCount, len(cfg.Targets))
 }

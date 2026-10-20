@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/zapsaang/rule-smith/internal/fetch"
 )
 
 const (
@@ -150,6 +151,9 @@ func (c *Config) validate() error {
 		if s.ID == "" {
 			return fmt.Errorf("source[%d]: source id is required", i)
 		}
+		if strings.ContainsAny(s.ID, "/\\") || strings.Contains(s.ID, "..") {
+			return fmt.Errorf("source %s: invalid id (must not contain path separators or '..')", s.ID)
+		}
 		if sourceIDs[s.ID] {
 			return fmt.Errorf("source %s: duplicate source id", s.ID)
 		}
@@ -178,6 +182,9 @@ func (c *Config) validate() error {
 		if t.ID == "" {
 			return fmt.Errorf("target[%d]: target id is required", i)
 		}
+		if strings.ContainsAny(t.ID, "/\\") || strings.Contains(t.ID, "..") {
+			return fmt.Errorf("target %s: invalid id (must not contain path separators or '..')", t.ID)
+		}
 		if targetIDs[t.ID] || sourceIDs[t.ID] {
 			return fmt.Errorf("target %s: duplicate id", t.ID)
 		}
@@ -201,6 +208,28 @@ func (c *Config) validate() error {
 
 		// A target can be referenced by subsequent targets
 		knownIDs[t.ID] = true
+	}
+
+	return nil
+}
+
+// CheckLocalFiles validates that all local files referenced by sources and targets
+// strictly exist, are within cfg.General.Data, are non-empty, and contain valid UTF-8.
+func (c *Config) CheckLocalFiles() error {
+	for _, s := range c.Sources {
+		if s.File != "" {
+			if _, err := fetch.ReadLocalFile(c.General.Data, s.File); err != nil {
+				return fmt.Errorf("source %s: local file %q invalid: %w", s.ID, s.File, err)
+			}
+		}
+	}
+
+	for _, t := range c.Targets {
+		if t.Exclude != "" {
+			if _, err := fetch.ReadLocalFile(c.General.Data, t.Exclude); err != nil {
+				return fmt.Errorf("target %s: exclude file %q invalid: %w", t.ID, t.Exclude, err)
+			}
+		}
 	}
 
 	return nil

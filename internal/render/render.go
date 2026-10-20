@@ -32,9 +32,14 @@ func RenderClashProvider(rules []*normalize.Rule) []byte {
 	buf.WriteString("payload:\n")
 	for _, r := range rules {
 		// In clash provider payload, action is not included
-		line := r.Type + "," + r.Payload
-		if r.NoResolve {
-			line += ",no-resolve"
+		var line string
+		if r.IsLogic {
+			line = r.Raw
+		} else {
+			line = r.Type + "," + r.Payload
+			if r.NoResolve {
+				line += ",no-resolve"
+			}
 		}
 		buf.WriteString("  - '" + line + "'\n")
 	}

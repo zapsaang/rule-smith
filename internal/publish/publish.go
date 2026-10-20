@@ -17,10 +17,11 @@ type LastRun struct {
 }
 
 type SourceStatus struct {
-	Status string `json:"status"`
-	Bytes  int    `json:"bytes"`
-	SHA256 string `json:"sha256"`
-	UA     string `json:"ua"`
+	Status   string `json:"status"`
+	Bytes    int    `json:"bytes"`
+	SHA256   string `json:"sha256"`
+	UA       string `json:"ua"`
+	Detected string `json:"detected,omitempty"`
 }
 
 type TargetStatus struct {
@@ -163,10 +164,13 @@ func (p *Publisher) cleanOldBuilds(keep1, keep2 string) {
 		return
 	}
 
+	k1 := filepath.Base(keep1)
+	k2 := filepath.Base(keep2)
+
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".build-") {
-			if name != keep1 && name != keep2 {
+			if name != k1 && name != k2 {
 				_ = os.RemoveAll(filepath.Join(p.outDir, name))
 			}
 		}

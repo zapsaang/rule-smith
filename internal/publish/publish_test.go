@@ -173,4 +173,43 @@ func TestAtomicPublish(t *testing.T) {
 			t.Errorf("expected at most 2 .build-* directories, found %d", buildCount)
 		}
 	})
+
+	t.Run("TestNoSwitchOnFailure", func(t *testing.T) {
+		// Get currently active build target
+		currentTargetBefore, err := os.Readlink(filepath.Join(outDir, "current"))
+		if err != nil {
+			t.Fatalf("readlink current before failed build: %v", err)
+		}
+
+		// Start a new build
+		abortedBuildDir, abortedID, err := publisher.PrepareBuild()
+		if err != nil {
+			t.Fatalf("prepare build: %v", err)
+		}
+
+		// Write some partial data
+		partialFile := filepath.Join(abortedBuildDir, "partial.txt")
+		if err := WriteFileAtomic(partialFile, []byte("incomplete data")); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate build failure: abort the build
+		if err := publisher.AbortBuild(abortedID); err != nil {
+			t.Fatalf("abort build: %v", err)
+		}
+
+		// Verify current still points to previous build
+		currentTargetAfter, err := os.Readlink(filepath.Join(outDir, "current"))
+		if err != nil {
+			t.Fatalf("readlink current after abort: %v", err)
+		}
+		if currentTargetAfter != currentTargetBefore {
+			t.Errorf("current symlink changed upon failure: got %s, expected %s", currentTargetAfter, currentTargetBefore)
+		}
+
+		// Verify aborted build directory has been cleaned up
+		if _, err := os.Stat(abortedBuildDir); !os.IsNotExist(err) {
+			t.Errorf("expected aborted build directory to be removed, but it exists: %s", abortedBuildDir)
+		}
+	})
 }

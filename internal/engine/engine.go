@@ -20,9 +20,16 @@ import (
 	"github.com/zapsaang/rule-smith/internal/fetch"
 	"github.com/zapsaang/rule-smith/internal/guard"
 	"github.com/zapsaang/rule-smith/internal/normalize"
+	"github.com/zapsaang/rule-smith/internal/parse"
 	"github.com/zapsaang/rule-smith/internal/publish"
 	"github.com/zapsaang/rule-smith/internal/render"
 )
+
+var tokenQueryPattern = regexp.MustCompile(`([?&](?:token|key|secret|password)=)[^&]+`)
+
+func maskSensitive(s string) string {
+	return tokenQueryPattern.ReplaceAllString(s, `${1}***`)
+}
 
 type Engine struct {
 	cfg         *config.Config
@@ -31,13 +38,14 @@ type Engine struct {
 }
 
 type sourceResult struct {
-	id     string
-	body   []byte
-	status string
-	bytes  int
-	sha256 string
-	ua     string
-	err    error
+	id       string
+	body     []byte
+	status   string
+	bytes    int
+	sha256   string
+	ua       string
+	detected string
+	err      error
 }
 
 func NewEngine(cfg *config.Config) *Engine {
@@ -49,12 +57,12 @@ func NewEngine(cfg *config.Config) *Engine {
 }
 
 // Build executes a single build cycle.
-func (e *Engine) Build(ctx context.Context, force bool) (*publish.LastRun, error) {
+func (e *Engine) Build(ctx context.Context, forceTarget string) (*publish.LastRun, error) {
 	startTime := time.Now()
-	slog.Info("starting rulesmith build", "concurrency", e.cfg.General.Concurrency)
+	slog.Info("starting rulesmith build", "stage", "build", "concurrency", e.cfg.General.Concurrency)
 
 	// Step 1: Fetch and validate all sources concurrently
-	sourceResults, err := e.fetchSources(ctx, force)
+	sourceResults, err := e.fetchSources(ctx, forceTarget)
 	if err != nil {
 		return nil, fmt.Errorf("fetch sources: %w", err)
 	}
@@ -67,10 +75,11 @@ func (e *Engine) Build(ctx context.Context, force bool) (*publish.LastRun, error
 		}
 		sourceBodies[res.id] = res.body
 		sourceStatuses[res.id] = publish.SourceStatus{
-			Status: res.status,
-			Bytes:  res.bytes,
-			SHA256: res.sha256,
-			UA:     res.ua,
+			Status:   res.status,
+			Bytes:    res.bytes,
+			SHA256:   res.sha256,
+			UA:       res.ua,
+			Detected: res.detected,
 		}
 	}
 
@@ -92,7 +101,7 @@ func (e *Engine) Build(ctx context.Context, force bool) (*publish.LastRun, error
 	targetStatuses := make(map[string]publish.TargetStatus)
 
 	for _, tgt := range e.cfg.Targets {
-		slog.Info("rendering target", "id", tgt.ID, "kind", tgt.Kind, "out", tgt.Out)
+		slog.Info("rendering target", "stage", "render", "id", tgt.ID, "kind", tgt.Kind, "out", tgt.Out)
 
 		targetOutPath, err := fetch.SafeJoin(buildDir, tgt.Out)
 		if err != nil {
@@ -169,12 +178,12 @@ func (e *Engine) Build(ctx context.Context, force bool) (*publish.LastRun, error
 			// mrs converts domainset text to binary mrs
 			// First, ensure parent directory of targetOutPath exists
 			if err := os.MkdirAll(filepath.Dir(targetOutPath), 0755); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("target %s mkdir parent: %w", tgt.ID, err)
 			}
 
-			// We need a domainset input file. Write rawCombinedBytes to a temp file in buildDir
+			// We need a domainset input file. Write rawCombinedBytes to a temp file in buildDir atomically
 			tmpTextPath := targetOutPath + ".input.txt"
-			if err := os.WriteFile(tmpTextPath, rawCombinedBytes, 0644); err != nil {
+			if err := publish.WriteFileAtomic(tmpTextPath, rawCombinedBytes); err != nil {
 				return nil, fmt.Errorf("target %s write mrs input text: %w", tgt.ID, err)
 			}
 
@@ -191,7 +200,7 @@ func (e *Engine) Build(ctx context.Context, force bool) (*publish.LastRun, error
 
 			mrsBytes, err := os.ReadFile(targetOutPath)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("target %s read mrs output: %w", tgt.ID, err)
 			}
 			rendered = mrsBytes
 			entryCount = len(inputLines)
@@ -226,11 +235,11 @@ func (e *Engine) Build(ctx context.Context, force bool) (*publish.LastRun, error
 	}
 	committed = true
 
-	slog.Info("rulesmith build finished successfully", "duration_ms", duration, "targets", len(targetStatuses))
+	slog.Info("rulesmith build finished successfully", "stage", "build", "duration_ms", duration, "targets", len(targetStatuses))
 	return lastRun, nil
 }
 
-func (e *Engine) fetchSources(ctx context.Context, force bool) ([]sourceResult, error) {
+func (e *Engine) fetchSources(ctx context.Context, forceTarget string) ([]sourceResult, error) {
 	sem := make(chan struct{}, e.cfg.General.Concurrency)
 	results := make([]sourceResult, len(e.cfg.Sources))
 	var wg sync.WaitGroup
@@ -242,7 +251,8 @@ func (e *Engine) fetchSources(ctx context.Context, force bool) ([]sourceResult, 
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			results[idx] = e.processSingleSource(ctx, s, force)
+			forceThis := (forceTarget == "*" || forceTarget == "all" || forceTarget == "true" || forceTarget == s.ID)
+			results[idx] = e.processSingleSource(ctx, s, forceThis)
 		}(i, src)
 	}
 
@@ -276,15 +286,34 @@ func (e *Engine) processSingleSource(ctx context.Context, src config.Source, for
 	}
 
 	var rejectReason string
+	var detectedKind string
+
 	if fetchErr != nil {
 		if errors.Is(fetchErr, os.ErrNotExist) {
 			rejectReason = "missing"
+		} else if errors.Is(fetchErr, fetch.ErrEmpty) {
+			rejectReason = "rejected-check:empty"
+		} else if errors.Is(fetchErr, fetch.ErrInvalidUTF8) {
+			rejectReason = "rejected-check:invalid-utf8"
+		} else if strings.Contains(fetchErr.Error(), "wrong-type") {
+			rejectReason = "rejected-check:wrong-type"
+		} else if strings.Contains(fetchErr.Error(), "truncated") {
+			rejectReason = "rejected-check:truncated"
 		} else {
-			rejectReason = "rejected-fetch:" + fetchErr.Error()
+			rejectReason = "rejected-fetch:" + maskSensitive(fetchErr.Error())
 		}
 	} else {
+		// Detect kind if auto or empty
+		expectKind := src.Expect
+		if expectKind == "" || expectKind == "auto" {
+			detectedKind = parse.Detect(raw)
+			if detectedKind != "" {
+				expectKind = detectedKind
+			}
+		}
+
 		// Hard checks
-		reason, err := check.ValidateContent(raw, src.Expect)
+		reason, err := check.ValidateContent(raw, expectKind)
 		if err != nil || reason != "" {
 			rejectReason = "rejected-check:" + reason
 		} else {
@@ -300,36 +329,39 @@ func (e *Engine) processSingleSource(ctx context.Context, src config.Source, for
 		// Update cache
 		_ = publish.WriteFileAtomic(cachePath, raw)
 		return sourceResult{
-			id:     src.ID,
-			body:   raw,
-			status: "ok",
-			bytes:  len(raw),
-			sha256: computeSHA256(raw),
-			ua:     uaName,
+			id:       src.ID,
+			body:     raw,
+			status:   "ok",
+			bytes:    len(raw),
+			sha256:   computeSHA256(raw),
+			ua:       uaName,
+			detected: detectedKind,
 		}
 	}
 
 	// Fallback to cache
 	cached, err := os.ReadFile(cachePath)
 	if err == nil && len(cached) > 0 {
-		slog.Warn("source failed, falling back to cache", "source", src.ID, "reason", rejectReason)
+		slog.Warn("source failed, falling back to cache", "stage", "fetch", "source", src.ID, "reason", rejectReason)
 		return sourceResult{
-			id:     src.ID,
-			body:   cached,
-			status: rejectReason,
-			bytes:  len(cached),
-			sha256: computeSHA256(cached),
-			ua:     uaName,
+			id:       src.ID,
+			body:     cached,
+			status:   rejectReason,
+			bytes:    len(cached),
+			sha256:   computeSHA256(cached),
+			ua:       uaName,
+			detected: detectedKind,
 		}
 	}
 
 	// No baseline available
-	slog.Error("source failed with no baseline cache available", "source", src.ID, "reason", rejectReason)
+	slog.Error("source failed with no baseline cache available", "stage", "fetch", "source", src.ID, "reason", rejectReason)
 	return sourceResult{
-		id:     src.ID,
-		status: "no-baseline",
-		ua:     uaName,
-		err:    fmt.Errorf("source %s failed with reason %s and no cached baseline exists", src.ID, rejectReason),
+		id:       src.ID,
+		status:   "no-baseline",
+		ua:       uaName,
+		detected: detectedKind,
+		err:      fmt.Errorf("source %s failed with reason %s and no cached baseline exists", src.ID, rejectReason),
 	}
 }
 

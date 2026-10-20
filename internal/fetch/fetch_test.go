@@ -36,6 +36,23 @@ func TestSafeJoin(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error for absolute path escaping root, got nil")
 	}
+
+	// Symlink escaping out of root
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	symlinkPath := filepath.Join(tmpDir, "symlink_escape.txt")
+	if err := os.Symlink(outsideFile, symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = SafeJoin(tmpDir, "symlink_escape.txt")
+	if err == nil {
+		t.Fatalf("expected error for symlink escaping root directory, got nil")
+	}
 }
 
 func TestFileFetcher(t *testing.T) {
@@ -192,6 +209,71 @@ func TestHTTPFetcher(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "wrong-type") {
 			t.Errorf("expected wrong-type error, got %v", err)
+		}
+	})
+
+	t.Run("TestTooLarge", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			// Send slightly more than MaxBodySize (64MB + 1024)
+			buf := make([]byte, 1024*1024)
+			for i := 0; i < 65; i++ {
+				_, _ = w.Write(buf)
+			}
+		}))
+		defer ts.Close()
+
+		client := NewHTTPFetcher(5*time.Second, "Test-UA")
+		_, err := client.Fetch(context.Background(), ts.URL, "", "ruleset")
+		if err == nil {
+			t.Fatalf("expected ErrTooLarge error, got nil")
+		}
+		if !strings.Contains(err.Error(), "exceeds maximum size limit") {
+			t.Errorf("expected size limit error, got %v", err)
+		}
+	})
+
+	t.Run("TestInvalidUTF8", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte{0xff, 0xfe, 0xfd}) // invalid UTF-8
+		}))
+		defer ts.Close()
+
+		client := NewHTTPFetcher(5*time.Second, "Test-UA")
+		_, err := client.Fetch(context.Background(), ts.URL, "", "ruleset")
+		if err == nil {
+			t.Fatalf("expected ErrInvalidUTF8 error, got nil")
+		}
+		if !strings.Contains(err.Error(), "invalid UTF-8") {
+			t.Errorf("expected invalid UTF-8 error, got %v", err)
+		}
+	})
+
+	t.Run("TestRetry429", func(t *testing.T) {
+		attempts := 0
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				w.Write([]byte("rate limited"))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("DOMAIN,retry.com\n"))
+		}))
+		defer ts.Close()
+
+		client := NewHTTPFetcher(5*time.Second, "Test-UA")
+		body, err := client.Fetch(context.Background(), ts.URL, "", "ruleset")
+		if err != nil {
+			t.Fatalf("expected successful fetch after retry, got: %v", err)
+		}
+		if attempts != 2 {
+			t.Errorf("expected 2 attempts, got %d", attempts)
+		}
+		if string(body) != "DOMAIN,retry.com\n" {
+			t.Errorf("unexpected body: %s", string(body))
 		}
 	})
 }

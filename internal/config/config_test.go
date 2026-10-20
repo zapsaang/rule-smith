@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +262,96 @@ out = "results/t2.mrs"
 	}
 	if len(cfg.Targets) != 2 {
 		t.Errorf("expected 2 targets, got %d", len(cfg.Targets))
+	}
+}
+
+func TestLoad_InvalidID(t *testing.T) {
+	// Source with path traversal in ID
+	badSourceID := `
+[[source]]
+id = "../evil"
+url = "https://example.com"
+`
+	_, err := LoadString(badSourceID)
+	if err == nil {
+		t.Fatalf("expected error for path traversal source ID, got nil")
+	}
+
+	// Target with path separator in ID
+	badTargetID := `
+[[source]]
+id = "s1"
+url = "https://example.com"
+
+[[target]]
+id = "sub/dir"
+kind = "copy"
+sources = ["s1"]
+out = "res/a.txt"
+`
+	_, err = LoadString(badTargetID)
+	if err == nil {
+		t.Fatalf("expected error for target ID with path separator, got nil")
+	}
+}
+
+func TestCheckLocalFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	localDir := filepath.Join(tmpDir, "local")
+	if err := os.MkdirAll(localDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	validFile := filepath.Join(localDir, "rules.list")
+	if err := os.WriteFile(validFile, []byte("DOMAIN,example.com\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	emptyFile := filepath.Join(localDir, "empty.list")
+	if err := os.WriteFile(emptyFile, []byte(""), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgContent := `
+[general]
+data = "` + tmpDir + `"
+
+[[source]]
+id = "s-valid"
+file = "local/rules.list"
+
+[[target]]
+id = "t-valid"
+kind = "ruleset"
+sources = ["s-valid"]
+out = "results/valid.list"
+`
+	cfg, err := LoadString(cfgContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Valid local file should pass check
+	if err := cfg.CheckLocalFiles(); err != nil {
+		t.Fatalf("expected valid local file to pass check, got: %v", err)
+	}
+
+	// 2. Missing local file should fail check
+	cfg.Sources[0].File = "local/not_found.list"
+	if err := cfg.CheckLocalFiles(); err == nil {
+		t.Fatalf("expected error for missing local file, got nil")
+	}
+
+	// 3. Empty local file should fail check
+	cfg.Sources[0].File = "local/empty.list"
+	if err := cfg.CheckLocalFiles(); err == nil {
+		t.Fatalf("expected error for empty local file, got nil")
+	}
+
+	// 4. Missing target exclude file should fail check
+	cfg.Sources[0].File = "local/rules.list"
+	cfg.Targets[0].Exclude = "local/not_found_exclude.list"
+	if err := cfg.CheckLocalFiles(); err == nil {
+		t.Fatalf("expected error for missing target exclude file, got nil")
 	}
 }

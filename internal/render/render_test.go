@@ -15,7 +15,7 @@ func TestCopyPassthrough(t *testing.T) {
 	}
 }
 
-func TestRulesetRenderer(t *testing.T) {
+func TestGolden_Ruleset(t *testing.T) {
 	rules := []*normalize.Rule{
 		{Type: "DOMAIN", Payload: "google.com"},
 		{Type: "DOMAIN-SUFFIX", Payload: "apple.com"},
@@ -29,21 +29,22 @@ func TestRulesetRenderer(t *testing.T) {
 	}
 }
 
-func TestClashProviderRenderer(t *testing.T) {
+func TestGolden_Clash(t *testing.T) {
 	rules := []*normalize.Rule{
 		{Type: "DOMAIN", Payload: "google.com"},
 		{Type: "DOMAIN-SUFFIX", Payload: "apple.com"},
 		{Type: "IP-CIDR", Payload: "1.1.1.1/32", NoResolve: true},
+		{Raw: "AND,((DOMAIN,example.com),(IP-CIDR,1.1.1.1/32))", IsLogic: true},
 	}
 
 	out := RenderClashProvider(rules)
-	expected := "payload:\n  - 'DOMAIN,google.com'\n  - 'DOMAIN-SUFFIX,apple.com'\n  - 'IP-CIDR,1.1.1.1/32,no-resolve'\n"
+	expected := "payload:\n  - 'DOMAIN,google.com'\n  - 'DOMAIN-SUFFIX,apple.com'\n  - 'IP-CIDR,1.1.1.1/32,no-resolve'\n  - 'AND,((DOMAIN,example.com),(IP-CIDR,1.1.1.1/32))'\n"
 	if string(out) != expected {
 		t.Errorf("expected:\n%s\ngot:\n%s", expected, string(out))
 	}
 }
 
-func TestDomainsetRenderer(t *testing.T) {
+func TestGolden_Domainset(t *testing.T) {
 	rules := []*normalize.Rule{
 		{Type: "DOMAIN", Payload: "google.com"},
 		{Type: "DOMAIN-SUFFIX", Payload: "apple.com"},
@@ -57,7 +58,7 @@ func TestDomainsetRenderer(t *testing.T) {
 	}
 }
 
-func TestAdguardRenderer(t *testing.T) {
+func TestGolden_Adguard(t *testing.T) {
 	rules := []*normalize.Rule{
 		{Type: "DOMAIN", Payload: "ad.example.com"},
 		{Type: "DOMAIN-SUFFIX", Payload: "tracking.com"},
@@ -72,23 +73,18 @@ func TestAdguardRenderer(t *testing.T) {
 	out := RenderAdguard(rules, excludeList)
 	outStr := string(out)
 
-	// Check that important exceptions come first
 	if !strings.Contains(outStr, "@@||apple.com^$important") {
 		t.Errorf("expected @@||apple.com^$important in output, got:\n%s", outStr)
 	}
 	if !strings.Contains(outStr, "@@||bytedance.net^$important") {
 		t.Errorf("expected @@||bytedance.net^$important in output, got:\n%s", outStr)
 	}
-
-	// Check rule conversions
 	if !strings.Contains(outStr, "||ad.example.com^") {
 		t.Errorf("expected ||ad.example.com^ in output, got:\n%s", outStr)
 	}
 	if !strings.Contains(outStr, "||tracking.com^") {
 		t.Errorf("expected ||tracking.com^ in output, got:\n%s", outStr)
 	}
-
-	// Check modifier retention (Difference #4)
 	if !strings.Contains(outStr, "||modifier.com^$third-party") {
 		t.Errorf("expected modifier preserved, got:\n%s", outStr)
 	}

@@ -130,7 +130,7 @@ out = "results/domainset/Combined_domainset.mrs"
 	}
 
 	eng := engine.NewEngine(cfg)
-	meta, err := eng.Build(context.Background(), false)
+	meta, err := eng.Build(context.Background(), "")
 	if err != nil {
 		t.Fatalf("build execution failed: %v", err)
 	}

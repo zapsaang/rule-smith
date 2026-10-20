@@ -43,6 +43,23 @@ func SafeJoin(base, subPath string) (string, error) {
 	if err != nil || strings.HasPrefix(rel, "..") || rel == ".." {
 		return "", ErrPathEscape
 	}
+
+	// Resolve symlinks if target exists to ensure it does not escape base directory
+	if _, err := os.Lstat(joined); err == nil {
+		evalTarget, err := filepath.EvalSymlinks(joined)
+		if err != nil {
+			return "", fmt.Errorf("eval symlinks %s: %w", joined, err)
+		}
+		evalBase, err := filepath.EvalSymlinks(cleanBase)
+		if err != nil {
+			evalBase = cleanBase
+		}
+		evalRel, err := filepath.Rel(evalBase, evalTarget)
+		if err != nil || strings.HasPrefix(evalRel, "..") || evalRel == ".." {
+			return "", ErrPathEscape
+		}
+	}
+
 	return joined, nil
 }
 
@@ -106,21 +123,47 @@ func NewHTTPFetcher(timeout time.Duration, defaultUA string) *HTTPFetcher {
 	}
 }
 
-// Fetch retrieves the resource at urlStr, handling headers, decompression, and basic type checks.
+// Fetch retrieves the resource at urlStr, handling headers, decompression, single retry, and basic type checks.
 func (f *HTTPFetcher) Fetch(ctx context.Context, urlStr, uaOverride, expect string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-
 	ua := f.defaultUA
 	if uaOverride != "" {
 		ua = uaOverride
 	}
-	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Accept-Encoding", "gzip, deflate")
 
-	resp, err := f.client.Do(req)
+	doFetch := func() (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Accept-Encoding", "gzip, deflate")
+		return f.client.Do(req)
+	}
+
+	resp, err := doFetch()
+
+	// Single retry for 429, 5xx, or network errors if context is still active (§9)
+	shouldRetry := false
+	if err != nil {
+		if ctx.Err() == nil {
+			shouldRetry = true
+		}
+	} else if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode <= 504) {
+		shouldRetry = true
+	}
+
+	if shouldRetry {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		resp, err = doFetch()
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("http get: %w", err)
 	}
@@ -168,6 +211,11 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, urlStr, uaOverride, expect stri
 				}
 			}
 		}
+	}
+
+	// Validate UTF-8 strictly for textual rules/subscriptions (Intentional Difference #2)
+	if !utf8.Valid(body) {
+		return nil, ErrInvalidUTF8
 	}
 
 	return body, nil
