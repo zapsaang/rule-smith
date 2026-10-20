@@ -1,0 +1,207 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+const (
+	DefaultDataDir     = "/data"
+	DefaultInterval    = 30 * time.Minute
+	DefaultConcurrency = 4
+	DefaultTimeout     = 20 * time.Second
+	DefaultLogLevel    = "info"
+	DefaultUserAgent   = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+var envVarPattern = regexp.MustCompile(`\$\{([a-zA-Z0-9_]+)\}`)
+
+type Config struct {
+	General GeneralConfig               `toml:"general"`
+	UA      map[string]UserAgentConfig  `toml:"ua"`
+	Sources []Source                    `toml:"source"`
+	Targets []Target                    `toml:"target"`
+}
+
+type GeneralConfig struct {
+	Data        string        `toml:"data"`
+	Interval    time.Duration `toml:"interval"`
+	Concurrency int           `toml:"concurrency"`
+	Timeout     time.Duration `toml:"timeout"`
+	LogLevel    string        `toml:"log_level"`
+	UserAgent   string        `toml:"user_agent"`
+}
+
+type UserAgentConfig struct {
+	UserAgent string `toml:"user_agent"`
+}
+
+type Source struct {
+	ID     string `toml:"id"`
+	URL    string `toml:"url"`
+	File   string `toml:"file"`
+	UA     string `toml:"ua"`
+	Expect string `toml:"expect"`
+}
+
+type Target struct {
+	ID        string   `toml:"id"`
+	Kind      string   `toml:"kind"`
+	Sources   []string `toml:"sources"`
+	Action    string   `toml:"action"`
+	Out       string   `toml:"out"`
+	SkipTypes []string `toml:"skip_types"`
+	Exclude   string   `toml:"exclude"`
+}
+
+// LoadFile reads and strictly parses a TOML configuration file.
+func LoadFile(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config file: %w", err)
+	}
+	return LoadString(string(data))
+}
+
+// LoadString parses a TOML string strictly.
+func LoadString(content string) (*Config, error) {
+	expanded, err := expandEnvStrict(content)
+	if err != nil {
+		return nil, err
+	}
+
+	var cfg Config
+	meta, err := toml.Decode(expanded, &cfg)
+	if err != nil {
+		return nil, fmt.Errorf("decode toml: %w", err)
+	}
+
+	undecoded := meta.Undecoded()
+	if len(undecoded) > 0 {
+		var keys []string
+		for _, k := range undecoded {
+			keys = append(keys, k.String())
+		}
+		return nil, fmt.Errorf("unknown config key(s): %s", strings.Join(keys, ", "))
+	}
+
+	cfg.applyDefaults()
+
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+
+	return &cfg, nil
+}
+
+func expandEnvStrict(s string) (string, error) {
+	var missing []string
+	result := envVarPattern.ReplaceAllStringFunc(s, func(match string) string {
+		varName := match[2 : len(match)-1]
+		val, ok := os.LookupEnv(varName)
+		if !ok {
+			missing = append(missing, varName)
+			return match
+		}
+		return val
+	})
+
+	if len(missing) > 0 {
+		return "", fmt.Errorf("environment variable(s) undefined: %s", strings.Join(missing, ", "))
+	}
+	return result, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.General.Data == "" {
+		c.General.Data = DefaultDataDir
+	}
+	if c.General.Interval <= 0 {
+		c.General.Interval = DefaultInterval
+	}
+	if c.General.Concurrency <= 0 {
+		c.General.Concurrency = DefaultConcurrency
+	}
+	if c.General.Timeout <= 0 {
+		c.General.Timeout = DefaultTimeout
+	}
+	if c.General.LogLevel == "" {
+		c.General.LogLevel = DefaultLogLevel
+	}
+	if c.General.UserAgent == "" {
+		c.General.UserAgent = DefaultUserAgent
+	}
+
+	for i := range c.Sources {
+		if c.Sources[i].Expect == "" {
+			c.Sources[i].Expect = "auto"
+		}
+	}
+}
+
+func (c *Config) validate() error {
+	sourceIDs := make(map[string]bool)
+	for i, s := range c.Sources {
+		if s.ID == "" {
+			return fmt.Errorf("source[%d]: source id is required", i)
+		}
+		if sourceIDs[s.ID] {
+			return fmt.Errorf("source %s: duplicate source id", s.ID)
+		}
+		sourceIDs[s.ID] = true
+
+		if s.URL != "" && s.File != "" {
+			return fmt.Errorf("source %s: url and file are mutually exclusive", s.ID)
+		}
+		if s.URL == "" && s.File == "" {
+			return fmt.Errorf("source %s: either url or file must be specified", s.ID)
+		}
+		if s.UA != "" {
+			if _, ok := c.UA[s.UA]; !ok {
+				return fmt.Errorf("source %s: referenced ua %q is not defined in [ua]", s.ID, s.UA)
+			}
+		}
+	}
+
+	knownIDs := make(map[string]bool)
+	for k := range sourceIDs {
+		knownIDs[k] = true
+	}
+
+	targetIDs := make(map[string]bool)
+	for i, t := range c.Targets {
+		if t.ID == "" {
+			return fmt.Errorf("target[%d]: target id is required", i)
+		}
+		if targetIDs[t.ID] || sourceIDs[t.ID] {
+			return fmt.Errorf("target %s: duplicate id", t.ID)
+		}
+		targetIDs[t.ID] = true
+
+		if t.Kind == "" {
+			return fmt.Errorf("target %s: kind is required", t.ID)
+		}
+		if t.Out == "" {
+			return fmt.Errorf("target %s: target out path is required", t.ID)
+		}
+		if len(t.Sources) == 0 {
+			return fmt.Errorf("target %s: target sources is required", t.ID)
+		}
+
+		for _, src := range t.Sources {
+			if !knownIDs[src] {
+				return fmt.Errorf("target %s: referenced source %q does not exist or is declared after this target", t.ID, src)
+			}
+		}
+
+		// A target can be referenced by subsequent targets
+		knownIDs[t.ID] = true
+	}
+
+	return nil
+}

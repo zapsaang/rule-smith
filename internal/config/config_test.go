@@ -1,0 +1,265 @@
+package config
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLoad_Defaults(t *testing.T) {
+	tomlContent := `
+[[source]]
+id = "s1"
+url = "https://example.com/rules.txt"
+expect = "ruleset"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "res/sub.txt"
+`
+	cfg, err := LoadString(tomlContent)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.General.Data != "/data" {
+		t.Errorf("expected data to default to /data, got %q", cfg.General.Data)
+	}
+	if cfg.General.Interval != 30*time.Minute {
+		t.Errorf("expected interval 30m, got %v", cfg.General.Interval)
+	}
+	if cfg.General.Concurrency != 4 {
+		t.Errorf("expected concurrency 4, got %d", cfg.General.Concurrency)
+	}
+	if cfg.General.Timeout != 20*time.Second {
+		t.Errorf("expected timeout 20s, got %v", cfg.General.Timeout)
+	}
+	if cfg.General.LogLevel != "info" {
+		t.Errorf("expected log_level info, got %q", cfg.General.LogLevel)
+	}
+	if cfg.General.UserAgent == "" {
+		t.Errorf("expected non-empty default user_agent")
+	}
+}
+
+func TestLoad_UnknownKey(t *testing.T) {
+	tomlContent := `
+unknown_root_key = "bar"
+
+[[source]]
+id = "s1"
+url = "https://example.com"
+`
+	_, err := LoadString(tomlContent)
+	if err == nil {
+		t.Fatalf("expected error for unknown key, got nil")
+	}
+	if !strings.Contains(err.Error(), "unknown") {
+		t.Errorf("expected error message to mention unknown key, got %v", err)
+	}
+}
+
+func TestLoad_MissingField(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name: "missing source id",
+			content: `
+[[source]]
+url = "https://example.com"
+`,
+			wantErr: "source id is required",
+		},
+		{
+			name: "missing target id",
+			content: `
+[[source]]
+id = "s1"
+url = "https://example.com"
+
+[[target]]
+kind = "copy"
+sources = ["s1"]
+out = "res/a.txt"
+`,
+			wantErr: "target id is required",
+		},
+		{
+			name: "missing target out",
+			content: `
+[[source]]
+id = "s1"
+url = "https://example.com"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+`,
+			wantErr: "target out path is required",
+		},
+		{
+			name: "missing target sources",
+			content: `
+[[source]]
+id = "s1"
+url = "https://example.com"
+
+[[target]]
+id = "t1"
+kind = "copy"
+out = "res/a.txt"
+`,
+			wantErr: "target sources is required",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadString(tt.content)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("expected error containing %q, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestLoad_URLAndFileBoth(t *testing.T) {
+	content := `
+[[source]]
+id = "s1"
+url = "https://example.com"
+file = "local/a.list"
+`
+	_, err := LoadString(content)
+	if err == nil {
+		t.Fatalf("expected error when both url and file are present, got nil")
+	}
+	if !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Errorf("expected mutually exclusive error, got %v", err)
+	}
+
+	contentNeither := `
+[[source]]
+id = "s1"
+`
+	_, err = LoadString(contentNeither)
+	if err == nil {
+		t.Fatalf("expected error when neither url nor file is present, got nil")
+	}
+}
+
+func TestLoad_EnvUndefined(t *testing.T) {
+	os.Unsetenv("TEST_UNDEFINED_VAR_RULESMITH")
+	content := `
+[[source]]
+id = "s1"
+url = "https://example.com/sub?token=${TEST_UNDEFINED_VAR_RULESMITH}"
+`
+	_, err := LoadString(content)
+	if err == nil {
+		t.Fatalf("expected error for undefined environment variable, got nil")
+	}
+	if !strings.Contains(err.Error(), "TEST_UNDEFINED_VAR_RULESMITH") {
+		t.Errorf("expected error to name undefined var, got %v", err)
+	}
+
+	// Now set it and verify it expands correctly
+	os.Setenv("TEST_DEFINED_VAR_RULESMITH", "my-secret-token")
+	defer os.Unsetenv("TEST_DEFINED_VAR_RULESMITH")
+
+	contentValid := `
+[[source]]
+id = "s1"
+url = "https://example.com/sub?token=${TEST_DEFINED_VAR_RULESMITH}"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "res/test.txt"
+`
+	cfg, err := LoadString(contentValid)
+	if err != nil {
+		t.Fatalf("unexpected error when env var is set: %v", err)
+	}
+	if !strings.Contains(cfg.Sources[0].URL, "token=my-secret-token") {
+		t.Errorf("expected expanded URL, got %q", cfg.Sources[0].URL)
+	}
+}
+
+func TestLoad_TargetRefOrder(t *testing.T) {
+	// Referring to an unknown source/target
+	unknownRef := `
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["nonexistent"]
+out = "res/a.txt"
+`
+	_, err := LoadString(unknownRef)
+	if err == nil {
+		t.Fatalf("expected error for unknown source reference, got nil")
+	}
+
+	// Referring to a target defined later (forward reference)
+	forwardRef := `
+[[source]]
+id = "s1"
+url = "https://example.com"
+
+[[target]]
+id = "t1"
+kind = "mrs"
+sources = ["t2"]
+out = "results/t1.mrs"
+
+[[target]]
+id = "t2"
+kind = "domainset"
+sources = ["s1"]
+out = "results/t2.txt"
+`
+	_, err = LoadString(forwardRef)
+	if err == nil {
+		t.Fatalf("expected error for forward target reference, got nil")
+	}
+	if !strings.Contains(err.Error(), "t2") {
+		t.Errorf("expected error message to mention t2, got %v", err)
+	}
+
+	// Valid backward reference (t2 references t1, defined previously)
+	validRef := `
+[[source]]
+id = "s1"
+url = "https://example.com"
+
+[[target]]
+id = "t1"
+kind = "domainset"
+sources = ["s1"]
+out = "results/t1.txt"
+
+[[target]]
+id = "t2"
+kind = "mrs"
+sources = ["t1"]
+out = "results/t2.mrs"
+`
+	cfg, err := LoadString(validRef)
+	if err != nil {
+		t.Fatalf("unexpected error for valid backward reference: %v", err)
+	}
+	if len(cfg.Targets) != 2 {
+		t.Errorf("expected 2 targets, got %d", len(cfg.Targets))
+	}
+}
