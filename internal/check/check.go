@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/zapsaang/rule-smith/internal/normalize"
 )
 
 const (
@@ -93,15 +95,39 @@ func checkStructure(content, expectKind string) bool {
 
 func validateRulesetStructure(content string) bool {
 	lines := strings.Split(content, "\n")
-	validLines := 0
+	validRules := 0
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || strings.HasPrefix(line, ";") {
 			continue
 		}
-		validLines++
+		if _, ok := normalize.ParseAndNormalizeLine(line, ""); ok {
+			validRules++
+		}
 	}
-	return validLines > 0
+	return validRules > 0
+}
+
+func validateAdguardStructure(content string) bool {
+	lines := strings.Split(content, "\n")
+	validRules := 0
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "||") || strings.HasPrefix(line, "|") ||
+			strings.Contains(line, "$important") || strings.Contains(line, "$third-party") ||
+			strings.HasSuffix(line, "^") || strings.Contains(line, "^$") {
+			validRules++
+			continue
+		}
+		if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "127.0.0.1 ") {
+			validRules++
+			continue
+		}
+	}
+	return validRules > 0
 }
 
 func validateClashStructure(content string) bool {
@@ -142,8 +168,4 @@ func validateBase64Structure(content string) bool {
 	}
 
 	return false
-}
-
-func validateAdguardStructure(content string) bool {
-	return validateRulesetStructure(content)
 }

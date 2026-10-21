@@ -22,6 +22,24 @@ const (
 
 var envVarPattern = regexp.MustCompile(`\$\{([a-zA-Z0-9_]+)\}`)
 
+func isValidExpect(e string) bool {
+	switch strings.ToLower(e) {
+	case "ruleset", "clash", "base64", "surge", "adguard", "auto":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidKind(k string) bool {
+	switch strings.ToLower(k) {
+	case "copy", "ruleset", "clash-provider", "domainset", "mrs", "adguard":
+		return true
+	default:
+		return false
+	}
+}
+
 type Config struct {
 	General GeneralConfig               `toml:"general"`
 	UA      map[string]UserAgentConfig  `toml:"ua"`
@@ -170,6 +188,9 @@ func (c *Config) validate() error {
 				return fmt.Errorf("source %s: referenced ua %q is not defined in [ua]", s.ID, s.UA)
 			}
 		}
+		if !isValidExpect(s.Expect) {
+			return fmt.Errorf("source %s: invalid expect %q (must be one of: ruleset, clash, base64, surge, adguard, auto)", s.ID, s.Expect)
+		}
 	}
 
 	knownIDs := make(map[string]bool)
@@ -192,6 +213,12 @@ func (c *Config) validate() error {
 
 		if t.Kind == "" {
 			return fmt.Errorf("target %s: kind is required", t.ID)
+		}
+		if !isValidKind(t.Kind) {
+			return fmt.Errorf("target %s: invalid kind %q (must be one of: copy, ruleset, clash-provider, domainset, mrs, adguard)", t.ID, t.Kind)
+		}
+		if len(t.SkipTypes) > 0 && strings.ToLower(t.Kind) != "ruleset" {
+			return fmt.Errorf("target %s: skip_types is only supported for ruleset targets", t.ID)
 		}
 		if t.Out == "" {
 			return fmt.Errorf("target %s: target out path is required", t.ID)

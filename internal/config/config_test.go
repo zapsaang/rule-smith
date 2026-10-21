@@ -355,3 +355,77 @@ out = "results/valid.list"
 		t.Fatalf("expected error for missing target exclude file, got nil")
 	}
 }
+
+func TestLoad_InvalidExpect(t *testing.T) {
+	cfgContent := `
+[general]
+data = "/tmp"
+
+[[source]]
+id = "s1"
+url = "https://example.com/rule.txt"
+expect = "invalid-expect-kind"
+
+[[target]]
+id = "t1"
+kind = "ruleset"
+sources = ["s1"]
+out = "results/out.list"
+`
+	_, err := LoadString(cfgContent)
+	if err == nil {
+		t.Fatalf("expected error for invalid source expect, got nil")
+	}
+	if !strings.Contains(err.Error(), "invalid expect") {
+		t.Errorf("expected error message to mention 'invalid expect', got: %v", err)
+	}
+}
+
+func TestLoad_InvalidKind(t *testing.T) {
+	cfgContent := `
+[general]
+data = "/tmp"
+
+[[source]]
+id = "s1"
+url = "https://example.com/rule.txt"
+
+[[target]]
+id = "t1"
+kind = "non-existent-kind"
+sources = ["s1"]
+out = "results/out.list"
+`
+	_, err := LoadString(cfgContent)
+	if err == nil {
+		t.Fatalf("expected error for invalid target kind, got nil")
+	}
+	if !strings.Contains(err.Error(), "invalid kind") {
+		t.Errorf("expected error message to mention 'invalid kind', got: %v", err)
+	}
+}
+
+func TestLoad_SkipTypesOnlyForRuleset(t *testing.T) {
+	cfgContent := `
+[general]
+data = "/tmp"
+
+[[source]]
+id = "s1"
+url = "https://example.com/rule.txt"
+
+[[target]]
+id = "t1"
+kind = "clash-provider"
+sources = ["s1"]
+skip_types = ["DOMAIN"]
+out = "results/out.yaml"
+`
+	_, err := LoadString(cfgContent)
+	if err == nil {
+		t.Fatalf("expected error when skip_types is used on non-ruleset target, got nil")
+	}
+	if !strings.Contains(err.Error(), "skip_types") {
+		t.Errorf("expected error message to mention 'skip_types', got: %v", err)
+	}
+}

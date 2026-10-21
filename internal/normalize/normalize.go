@@ -5,6 +5,27 @@ import (
 	"strings"
 )
 
+var validDomainPattern = regexp.MustCompile(`^(?i:[a-z0-9](?:[a-z0-9-_]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-_]*[a-z0-9])?$`)
+
+func isValidDomain(s string) bool {
+	if strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
+	return validDomainPattern.MatchString(s)
+}
+
+func isValidRuleType(t string) bool {
+	switch t {
+	case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD",
+		"IP-CIDR", "IP6-CIDR",
+		"GEOIP", "IP-ASN",
+		"USER-AGENT", "PROCESS-NAME":
+		return true
+	default:
+		return false
+	}
+}
+
 type Rule struct {
 	Raw       string
 	IsLogic   bool
@@ -94,13 +115,25 @@ func ParseAndNormalizeLine(line, targetAction string) (*Rule, bool) {
 		case strings.HasPrefix(single, "+."):
 			ruleType = "DOMAIN-SUFFIX"
 			payload = strings.TrimPrefix(single, "+.")
+			if !isValidDomain(payload) {
+				return nil, false
+			}
 		case strings.HasPrefix(single, "."):
 			ruleType = "DOMAIN-SUFFIX"
 			payload = strings.TrimPrefix(single, ".")
+			if !isValidDomain(payload) {
+				return nil, false
+			}
 		case strings.HasPrefix(single, "full:"):
 			ruleType = "DOMAIN"
 			payload = strings.TrimPrefix(single, "full:")
+			if !isValidDomain(payload) {
+				return nil, false
+			}
 		default:
+			if !isValidDomain(single) {
+				return nil, false
+			}
 			ruleType = "DOMAIN"
 			payload = single
 		}
@@ -128,6 +161,10 @@ func ParseAndNormalizeLine(line, targetAction string) (*Rule, bool) {
 			ruleType = "IP6-CIDR"
 		default:
 			ruleType = first
+		}
+
+		if !isValidRuleType(ruleType) {
+			return nil, false
 		}
 	}
 

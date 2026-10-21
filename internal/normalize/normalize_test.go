@@ -54,6 +54,10 @@ func TestTable(t *testing.T) {
 		{input: "DOMAIN,example<test>.com", action: "DIRECT", expected: ""},
 		{input: "DOMAIN,example\\escape.com", action: "DIRECT", expected: ""},
 
+		// Invalid lines / types discarded
+		{input: "This is a random sentence not a domain", action: "DIRECT", expected: ""},
+		{input: "UNKNOWN-TYPE,payload.com", action: "DIRECT", expected: ""},
+
 		// Comments stripping
 		{input: "DOMAIN,example.com # inline comment", action: "DIRECT", expected: "DOMAIN,example.com,DIRECT"},
 		{input: "DOMAIN,example.com // inline slash comment", action: "DIRECT", expected: "DOMAIN,example.com,DIRECT"},

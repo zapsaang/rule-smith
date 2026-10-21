@@ -384,3 +384,38 @@ out = "res/sub.yaml"
 		t.Errorf("expected detected kind 'clash', got %q", res.Sources["auto-clash"].Detected)
 	}
 }
+
+func TestMaskSensitive(t *testing.T) {
+	cases := []struct {
+		input    string
+		expected string
+	}{
+		{
+			input:    "https://example.com/api?token=secret123&other=val",
+			expected: "https://example.com/api?token=***&other=val",
+		},
+		{
+			input:    "https://example.com/api?TOKEN=Secret456",
+			expected: "https://example.com/api?TOKEN=***",
+		},
+		{
+			input:    "http://user:password123@example.com/rule.list",
+			expected: "http://user:***@example.com/rule.list",
+		},
+		{
+			input:    "status 500: failed fetching https://subs.com/?key=mykey&password=mypass",
+			expected: "status 500: failed fetching https://subs.com/?key=***&password=***",
+		},
+		{
+			input:    "https://example.com/api?access_token=token123&api_key=mykey456&auth=basic789",
+			expected: "https://example.com/api?access_token=***&api_key=***&auth=***",
+		},
+	}
+
+	for _, c := range cases {
+		masked := maskSensitive(c.input)
+		if masked != c.expected {
+			t.Errorf("input: %s\nexpected: %s\ngot:      %s", c.input, c.expected, masked)
+		}
+	}
+}

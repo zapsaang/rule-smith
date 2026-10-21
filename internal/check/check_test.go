@@ -101,6 +101,36 @@ func TestRejectReasons(t *testing.T) {
 			expectKind: "base64",
 			wantReason: "",
 		},
+		{
+			name:       "bad structure ruleset (non-comment invalid lines discarded by normalization)",
+			content:    "invalid <line> 1\ninvalid \\escape 2\n",
+			expectKind: "ruleset",
+			wantReason: ReasonBadStructure,
+		},
+		{
+			name:       "bad structure adguard (0 valid rules)",
+			content:    "! title\n! comment\ninvalid <line> without rule syntax\n",
+			expectKind: "adguard",
+			wantReason: ReasonBadStructure,
+		},
+		{
+			name:       "valid adguard filter",
+			content:    "! comment\n||ad.example.com^\n@@||whitelist.example.com^$important\n",
+			expectKind: "adguard",
+			wantReason: "",
+		},
+		{
+			name:       "bad structure ruleset (plain text error message)",
+			content:    "An unexpected server error occurred\nPlease contact administrator\n",
+			expectKind: "ruleset",
+			wantReason: ReasonBadStructure,
+		},
+		{
+			name:       "bad structure adguard (ruleset lines without adguard syntax)",
+			content:    "DOMAIN,example.com\nDOMAIN-SUFFIX,ad.com\n",
+			expectKind: "adguard",
+			wantReason: ReasonBadStructure,
+		},
 	}
 
 	for _, tt := range tests {

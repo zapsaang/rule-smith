@@ -25,10 +25,15 @@ import (
 	"github.com/zapsaang/rule-smith/internal/render"
 )
 
-var tokenQueryPattern = regexp.MustCompile(`([?&](?:token|key|secret|password)=)[^&]+`)
+var (
+	tokenQueryPattern = regexp.MustCompile(`(?i)([?&](?:[a-zA-Z0-9_-]*(?:token|key|secret|password|auth))=)[^&]+`)
+	userinfoPattern   = regexp.MustCompile(`(://[^:]+:)[^@]+(@)`)
+)
 
 func maskSensitive(s string) string {
-	return tokenQueryPattern.ReplaceAllString(s, `${1}***`)
+	s = tokenQueryPattern.ReplaceAllString(s, `${1}***`)
+	s = userinfoPattern.ReplaceAllString(s, `${1}***${2}`)
+	return s
 }
 
 type Engine struct {
@@ -163,15 +168,15 @@ func (e *Engine) Build(ctx context.Context, forceTarget string) (*publish.LastRu
 			rendered = render.RenderRuleset(rules, tgt.Action)
 			entryCount = len(rules)
 		case "clash-provider":
-			rules, _ := normalize.NormalizeLines(inputLines, "", excludeRegexes, tgt.SkipTypes)
+			rules, _ := normalize.NormalizeLines(inputLines, "", excludeRegexes, nil)
 			rendered = render.RenderClashProvider(rules)
 			entryCount = len(rules)
 		case "domainset":
-			rules, _ := normalize.NormalizeLines(inputLines, "", excludeRegexes, tgt.SkipTypes)
+			rules, _ := normalize.NormalizeLines(inputLines, "", excludeRegexes, nil)
 			rendered = render.RenderDomainset(rules)
 			entryCount = len(strings.Split(strings.TrimSpace(string(rendered)), "\n"))
 		case "adguard":
-			rules, _ := normalize.NormalizeLines(inputLines, "", excludeRegexes, tgt.SkipTypes)
+			rules, _ := normalize.NormalizeLines(inputLines, "", excludeRegexes, nil)
 			rendered = render.RenderAdguard(rules, excludeLines)
 			entryCount = len(rules) + len(excludeLines)
 		case "mrs":
