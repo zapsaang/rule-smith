@@ -19,6 +19,8 @@ last_run.json
 tmp/
 *.log
 logs/
+coverage.out
+*.out
 
 # OS and Editor metadata
 .DS_Store

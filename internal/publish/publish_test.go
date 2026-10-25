@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -163,7 +164,7 @@ func TestAtomicPublish(t *testing.T) {
 
 		buildCount := 0
 		for _, e := range entries {
-			if e.IsDir() && filepath.HasPrefix(e.Name(), ".build-") {
+			if e.IsDir() && strings.HasPrefix(e.Name(), ".build-") {
 				buildCount++
 			}
 		}

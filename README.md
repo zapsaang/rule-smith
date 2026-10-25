@@ -1,5 +1,11 @@
 # RuleSmith
 
+[![CI](https://github.com/zapsaang/rule-smith/actions/workflows/ci.yml/badge.svg)](https://github.com/zapsaang/rule-smith/actions/workflows/ci.yml)
+[![Release Image](https://github.com/zapsaang/rule-smith/actions/workflows/release-image.yml/badge.svg)](https://github.com/zapsaang/rule-smith/actions/workflows/release-image.yml)
+[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)](go.mod)
+[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=flat&logo=docker)](https://www.docker.com/)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
 自用网络规则整合与订阅转发工具。
 
 - **极简原则**：一个二进制、一份配置、一个循环。不做复杂服务化，不做运行时状态机。

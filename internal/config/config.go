@@ -41,10 +41,10 @@ func isValidKind(k string) bool {
 }
 
 type Config struct {
-	General GeneralConfig               `toml:"general"`
-	UA      map[string]UserAgentConfig  `toml:"ua"`
-	Sources []Source                    `toml:"source"`
-	Targets []Target                    `toml:"target"`
+	General GeneralConfig              `toml:"general"`
+	UA      map[string]UserAgentConfig `toml:"ua"`
+	Sources []Source                   `toml:"source"`
+	Targets []Target                   `toml:"target"`
 }
 
 type GeneralConfig struct {

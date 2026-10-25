@@ -1,0 +1,17 @@
+.git
+.github
+.codegraph
+.basic-memory
+docs/
+test_case/
+tmp/
+out/
+cache/
+last_run.json
+coverage.out
+*.out
+*.log
+logs/
+*.md
+.dockerignore
+/rulesmith

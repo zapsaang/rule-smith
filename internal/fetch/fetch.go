@@ -23,9 +23,9 @@ const (
 )
 
 var (
-	ErrPathEscape = errors.New("path escapes root directory")
-	ErrTooLarge   = errors.New("file exceeds maximum size limit (64MB)")
-	ErrEmpty      = errors.New("empty")
+	ErrPathEscape  = errors.New("path escapes root directory")
+	ErrTooLarge    = errors.New("file exceeds maximum size limit (64MB)")
+	ErrEmpty       = errors.New("empty")
 	ErrInvalidUTF8 = errors.New("invalid UTF-8 encoding")
 )
 
@@ -167,7 +167,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, urlStr, uaOverride, expect stri
 	if err != nil {
 		return nil, fmt.Errorf("http get: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, resp.Status)
@@ -186,7 +186,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, urlStr, uaOverride, expect stri
 		if err != nil {
 			return nil, fmt.Errorf("gzip reader: %w", err)
 		}
-		defer gzReader.Close()
+		defer func() { _ = gzReader.Close() }()
 		reader = gzReader
 	case "deflate":
 		reader = flate.NewReader(resp.Body)
