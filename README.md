@@ -63,3 +63,10 @@ out     = "results/rules/AD_RuleSet_Integrated.list"
 * `internal/render`：6 类产物及订阅直通格式生成。
 * `internal/publish`：全量树准备、原子符号链接切换与旧版本保留。
 * `test/`：端到端（E2E）集成测试。
+
+---
+
+## 开源协议
+
+本项目采用 [Apache-2.0](LICENSE) 协议开源。
+
