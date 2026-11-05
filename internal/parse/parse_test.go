@@ -26,6 +26,11 @@ func TestDetect(t *testing.T) {
 			expected: "clash",
 		},
 		{
+			name:     "valid sing-box with outbounds",
+			content:  "outbounds:\n  - type: ss\n    server: 1.1.1.1\n",
+			expected: "yaml",
+		},
+		{
 			name:     "valid surge with [Proxy]",
 			content:  "[General]\nloglevel = notify\n[Proxy]\nNode1 = ss, 1.1.1.1, 8388, encrypt-method=aes-128-gcm\n",
 			expected: "surge",
@@ -66,6 +71,36 @@ func TestDetect(t *testing.T) {
 			name:     "unknown random text",
 			content:  "this is completely unstructured plain text with no rules or proxies",
 			expected: "",
+		},
+		{
+			name:     "plain error text not detected as base64",
+			content:  "Subscription expired or token is invalid",
+			expected: "",
+		},
+		{
+			name:     "ruleset with clash keyword in comment not detected as clash",
+			content:  "# proxies: none\n# proxy-providers: none\nDOMAIN,google.com\nDOMAIN,github.com\n",
+			expected: "ruleset",
+		},
+		{
+			name:     "ruleset with surge keyword in comment not detected as surge",
+			content:  "# [Proxy] comment\nDOMAIN,google.com\nDOMAIN,github.com\n",
+			expected: "ruleset",
+		},
+		{
+			name:     "ruleset with singbox keyword in comment not detected as yaml",
+			content:  "# outbounds: direct\nDOMAIN,google.com\nDOMAIN,github.com\n",
+			expected: "ruleset",
+		},
+		{
+			name:     "base64 with uppercase scheme",
+			content:  "VMESS://eyJhZGQiOiIxLjEuMS4xIn0=\nSS://YWVzLTEyOC1nY206cGFzc0AxLjEuMS4xOjgzODg=\n",
+			expected: "base64",
+		},
+		{
+			name:     "adguard hosts syntax detected as adguard",
+			content:  "! Title: Hosts\n0.0.0.0 ad.example.com\n127.0.0.1 tracker.com\n",
+			expected: "adguard",
 		},
 	}
 

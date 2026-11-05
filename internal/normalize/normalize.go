@@ -73,6 +73,7 @@ func (r *Rule) FormatRuleset(targetAction string) string {
 // ParseAndNormalizeLine parses and normalizes a single rule line.
 // Returns (rule, true) if valid, or (nil, false) if invalid, empty, or discarded.
 func ParseAndNormalizeLine(line, targetAction string) (*Rule, bool) {
+	line = strings.TrimPrefix(line, "\xef\xbb\xbf")
 	// Strip comments (# and //)
 	if idx := strings.Index(line, "#"); idx != -1 {
 		line = line[:idx]
@@ -81,6 +82,7 @@ func ParseAndNormalizeLine(line, targetAction string) (*Rule, bool) {
 		line = line[:idx]
 	}
 	line = strings.TrimSpace(line)
+	line = strings.TrimPrefix(line, "\xef\xbb\xbf")
 	if line == "" {
 		return nil, false
 	}

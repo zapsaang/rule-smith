@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -17,6 +18,11 @@ var (
 		"hysteria2://",
 		"hy2://",
 		"tuic://",
+		"snell://",
+		"wireguard://",
+		"wg://",
+		"socks5://",
+		"socks://",
 	}
 
 	rulesetKeywords = []string{
@@ -31,7 +37,66 @@ var (
 		"PROCESS-NAME,",
 		"IP-ASN,",
 	}
+
+	whitespacePattern = regexp.MustCompile(`\s+`)
 )
+
+func isClash(content string) bool {
+	lines := strings.Split(content, "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "proxies:") || strings.HasPrefix(lower, "proxy-providers:") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSurge(content string) bool {
+	lines := strings.Split(content, "\n")
+	inProxySection := false
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.EqualFold(line, "[Proxy]") {
+			inProxySection = true
+			continue
+		}
+		if inProxySection {
+			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+				inProxySection = false
+				continue
+			}
+			if strings.Contains(line, "=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSingBox(content string) bool {
+	lines := strings.Split(content, "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(line), "outbounds:") {
+			return true
+		}
+	}
+	return false
+}
 
 // Detect determines the kind (clash, surge, base64, adguard, ruleset) of given content
 // using a deterministic ambiguity resolution order. Returns empty string if unknown.
@@ -42,12 +107,12 @@ func Detect(data []byte) string {
 	}
 
 	// 1. Clash: explicit proxies / proxy-providers keywords
-	if strings.Contains(content, "proxies:") || strings.Contains(content, "proxy-providers:") {
+	if isClash(content) {
 		return "clash"
 	}
 
-	// 2. Surge: [Proxy] section
-	if strings.Contains(content, "[Proxy]") {
+	// 2. Surge: [Proxy] section with proxy definitions
+	if isSurge(content) {
 		return "surge"
 	}
 
@@ -56,7 +121,7 @@ func Detect(data []byte) string {
 		return "base64"
 	}
 
-	// 4. AdGuard: filter rules like @@||, ||domain^, modifiers $important, $third-party
+	// 4. AdGuard: filter rules like @@||, ||domain^, modifiers $important, $third-party, hosts
 	if isAdguard(content) {
 		return "adguard"
 	}
@@ -66,29 +131,59 @@ func Detect(data []byte) string {
 		return "ruleset"
 	}
 
+	// 6. Sing-box / YAML subscription: outbounds keyword
+	if isSingBox(content) {
+		return "yaml"
+	}
+
 	return ""
 }
 
-func isBase64OrShareLinks(content string) bool {
-	for _, proto := range shareProtocols {
-		if strings.Contains(content, proto) {
-			return true
+func hasShareProtocolPrefix(text string) bool {
+	lines := strings.Split(text, "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		lowerLine := strings.ToLower(line)
+		for _, proto := range shareProtocols {
+			if strings.HasPrefix(lowerLine, proto) {
+				return true
+			}
 		}
 	}
+	return false
+}
 
-	clean := regexp.MustCompile(`\s+`).ReplaceAllString(content, "")
+func isBase64OrShareLinks(content string) bool {
+	if hasShareProtocolPrefix(content) {
+		return true
+	}
+
+	clean := whitespacePattern.ReplaceAllString(content, "")
+	clean = strings.TrimPrefix(clean, "\xef\xbb\xbf")
 	if len(clean) >= 16 {
-		if dec, err := base64.StdEncoding.DecodeString(clean); err == nil && len(dec) > 0 {
-			return true
+		decodeCandidates := []func(string) ([]byte, error){
+			base64.StdEncoding.DecodeString,
+			base64.RawStdEncoding.DecodeString,
+			base64.URLEncoding.DecodeString,
+			base64.RawURLEncoding.DecodeString,
 		}
-		if dec, err := base64.RawStdEncoding.DecodeString(clean); err == nil && len(dec) > 0 {
-			return true
-		}
-		if dec, err := base64.URLEncoding.DecodeString(clean); err == nil && len(dec) > 0 {
-			return true
-		}
-		if dec, err := base64.RawURLEncoding.DecodeString(clean); err == nil && len(dec) > 0 {
-			return true
+
+		for _, decode := range decodeCandidates {
+			dec, err := decode(clean)
+			if err == nil && len(dec) > 0 && utf8.Valid(dec) {
+				decStr := string(dec)
+				if hasShareProtocolPrefix(decStr) {
+					return true
+				}
+				if strings.Contains(decStr, "proxies:") || strings.Contains(decStr, "proxy-providers:") ||
+					strings.Contains(decStr, "outbounds:") || strings.Contains(decStr, "servers:") || strings.Contains(decStr, "nodes:") {
+					return true
+				}
+			}
 		}
 	}
 
@@ -100,13 +195,19 @@ func isAdguard(content string) bool {
 	adgRuleCount := 0
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "\xef\xbb\xbf")
 		if line == "" || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if strings.HasPrefix(line, "@@||") || strings.HasPrefix(line, "||") {
+		if strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "||") || strings.HasPrefix(line, "|") ||
+			strings.Contains(line, "$important") || strings.Contains(line, "$third-party") ||
+			strings.HasSuffix(line, "^") || strings.Contains(line, "^$") {
 			adgRuleCount++
-		} else if strings.Contains(line, "$important") || strings.Contains(line, "$third-party") {
+			continue
+		}
+		if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "127.0.0.1 ") {
 			adgRuleCount++
+			continue
 		}
 	}
 	return adgRuleCount > 0

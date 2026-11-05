@@ -146,6 +146,325 @@ out = "res/sub/web.txt"
 	}
 }
 
+func TestEngine_UAPriority(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	receivedUAs := make(map[string]string)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedUAs[r.URL.Path] = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+		// Return valid YAML subscription content
+		w.Write([]byte("proxies:\n  - name: test\n    type: ss\n    server: 1.1.1.1\n    port: 8388\n"))
+	}))
+	defer server.Close()
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+concurrency = 1
+user_agent = "GlobalUA/1.0"
+
+[ua.clash]
+user_agent = "ClashMeta/v1.18.0"
+
+[[source]]
+id = "src-default"
+url = "` + server.URL + `/default"
+expect = "sub"
+
+[[source]]
+id = "src-preset"
+url = "` + server.URL + `/preset"
+ua = "clash"
+expect = "sub"
+
+[[source]]
+id = "src-inline"
+url = "` + server.URL + `/inline"
+ua = "Shadowrocket/2279"
+expect = "sub"
+
+[[target]]
+id = "copy-all"
+kind = "copy"
+sources = ["src-default", "src-preset", "src-inline"]
+out = "res/sub.txt"
+`
+
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	eng := NewEngine(cfg)
+	res, err := eng.Build(context.Background(), "")
+	if err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+
+	// 1. Check HTTP request headers received by the server
+	if got := receivedUAs["/default"]; got != "GlobalUA/1.0" {
+		t.Errorf("expected /default UA to be 'GlobalUA/1.0', got %q", got)
+	}
+	if got := receivedUAs["/preset"]; got != "ClashMeta/v1.18.0" {
+		t.Errorf("expected /preset UA to be 'ClashMeta/v1.18.0', got %q", got)
+	}
+	if got := receivedUAs["/inline"]; got != "Shadowrocket/2279" {
+		t.Errorf("expected /inline UA to be 'Shadowrocket/2279', got %q", got)
+	}
+
+	// 2. Check UA recorded in last_run.json
+	if got := res.Sources["src-default"].UA; got != "default" {
+		t.Errorf("expected src-default last_run UA to be 'default', got %q", got)
+	}
+	if got := res.Sources["src-preset"].UA; got != "clash" {
+		t.Errorf("expected src-preset last_run UA to be 'clash', got %q", got)
+	}
+	if got := res.Sources["src-inline"].UA; got != "Shadowrocket/2279" {
+		t.Errorf("expected src-inline last_run UA to be 'Shadowrocket/2279', got %q", got)
+	}
+}
+
+func TestEngine_SubValidation_AtomicReject(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	var serverPayload string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(serverPayload))
+	}))
+	defer server.Close()
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+concurrency = 1
+
+[[source]]
+id = "my-sub"
+url = "` + server.URL + `"
+expect = "sub"
+
+[[target]]
+id = "sub-target"
+kind = "copy"
+sources = ["my-sub"]
+out = "res/sub.txt"
+`
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	cacheFile := filepath.Join(tmpDataDir, "cache/sources/my-sub.body")
+	currentSymlink := filepath.Join(tmpDataDir, "out/current")
+
+	// Phase 1: First run with corrupted sub (plain text scalar error message)
+	serverPayload = "Subscription token has expired or is invalid\n"
+	eng := NewEngine(cfg)
+	_, err = eng.Build(context.Background(), "")
+	if err == nil {
+		t.Fatalf("expected build to fail on first run with corrupted sub, got nil")
+	}
+
+	// Cache file should NOT be created
+	if _, err := os.Stat(cacheFile); !os.IsNotExist(err) {
+		t.Errorf("expected cache file to not exist after rejected first run, got err: %v", err)
+	}
+
+	// out/current should NOT exist
+	if _, err := os.Lstat(currentSymlink); !os.IsNotExist(err) {
+		t.Errorf("expected out/current symlink to not exist after rejected first run")
+	}
+
+	// Phase 2: Seed a valid cache file
+	validYAML := "proxies:\n  - name: cached-node\n    type: ss\n    server: 1.1.1.1\n    port: 8388\n"
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cacheFile, []byte(validYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase 3: Run again while server still returns corrupted sub
+	res, err := eng.Build(context.Background(), "")
+	if err != nil {
+		t.Fatalf("expected build to succeed using cache fallback, got: %v", err)
+	}
+
+	// Verify status is rejected-check:bad-structure
+	if res.Sources["my-sub"].Status != "rejected-check:bad-structure" {
+		t.Errorf("expected status 'rejected-check:bad-structure', got %q", res.Sources["my-sub"].Status)
+	}
+
+	// Verify cache file was NOT overwritten with corrupted content
+	cachedData, err := os.ReadFile(cacheFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cachedData) != validYAML {
+		t.Errorf("cache file was corrupted! got:\n%s", string(cachedData))
+	}
+
+	// Verify target output contains cached YAML
+	targetFile := filepath.Join(currentSymlink, "res/sub.txt")
+	outData, err := os.ReadFile(targetFile)
+	if err != nil {
+		t.Fatalf("read target file: %v", err)
+	}
+	if string(outData) != validYAML {
+		t.Errorf("expected output to be cached YAML, got:\n%s", string(outData))
+	}
+}
+
+func TestEngine_SubWithBOMAndSpaces(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		// Return valid YAML with UTF-8 BOM
+		w.Write([]byte("\xef\xbb\xbfproxies:\n  - name: test-bom\n    type: ss\n    server: 1.1.1.1\n    port: 8388\n"))
+	}))
+	defer server.Close()
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+concurrency = 1
+
+[[source]]
+id = "bom-sub"
+url = "` + server.URL + `"
+expect = " base64 | yaml "
+
+[[target]]
+id = "t-copy"
+kind = "copy"
+sources = ["bom-sub"]
+out = "res/sub.txt"
+`
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	eng := NewEngine(cfg)
+	res, err := eng.Build(context.Background(), "")
+	if err != nil {
+		t.Fatalf("build should succeed for sub with BOM and pipe spaces, got: %v", err)
+	}
+
+	if res.Sources["bom-sub"].Status != "ok" {
+		t.Errorf("expected bom-sub status ok, got %q", res.Sources["bom-sub"].Status)
+	}
+}
+
+func TestEngine_SubRejectNonSharePrefix(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		// Return an error sentence that mentions vmess:// in the middle of a sentence
+		w.Write([]byte("Error: failed to connect to upstream vmess://1.1.1.1:443 - Connection reset by peer\n"))
+	}))
+	defer server.Close()
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+concurrency = 1
+
+[[source]]
+id = "err-sub"
+url = "` + server.URL + `"
+expect = "sub"
+
+[[target]]
+id = "t-copy"
+kind = "copy"
+sources = ["err-sub"]
+out = "res/sub.txt"
+`
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	eng := NewEngine(cfg)
+	_, err = eng.Build(context.Background(), "")
+	if err == nil {
+		t.Fatalf("expected build to fail when server returns error sentence mentioning vmess://, got nil")
+	}
+
+	// Cache file should NOT exist
+	cacheFile := filepath.Join(tmpDataDir, "cache/sources/err-sub.body")
+	if _, err := os.Stat(cacheFile); !os.IsNotExist(err) {
+		t.Errorf("cache file should not exist, got err: %v", err)
+	}
+}
+
+func TestEngine_MultiSourceCopyNewlineSeparation(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	localDir := filepath.Join(tmpDataDir, "local")
+	if err := os.MkdirAll(localDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// File 1 has no trailing newline
+	file1 := filepath.Join(localDir, "s1.txt")
+	if err := os.WriteFile(file1, []byte("DOMAIN,example1.com"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// File 2 has trailing newline
+	file2 := filepath.Join(localDir, "s2.txt")
+	if err := os.WriteFile(file2, []byte("DOMAIN,example2.com\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+concurrency = 1
+
+[[source]]
+id = "s1"
+file = "local/s1.txt"
+
+[[source]]
+id = "s2"
+file = "local/s2.txt"
+
+[[target]]
+id = "t-copy"
+kind = "copy"
+sources = ["s1", "s2"]
+out = "res/combined.txt"
+`
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	eng := NewEngine(cfg)
+	_, err = eng.Build(context.Background(), "")
+	if err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+
+	outPath := filepath.Join(tmpDataDir, "out/current/res/combined.txt")
+	outData, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expected := "DOMAIN,example1.com\nDOMAIN,example2.com\n"
+	if string(outData) != expected {
+		t.Errorf("expected clean newline-separated output:\n%q\ngot:\n%q", expected, string(outData))
+	}
+}
+
 func TestEngine_FirstRunFailureAborts(t *testing.T) {
 	tmpDataDir := t.TempDir()
 
@@ -385,6 +704,53 @@ out = "res/sub.yaml"
 	}
 }
 
+func TestEngine_AutoDetect_RejectUnrecognized(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	localDir := filepath.Join(tmpDataDir, "local")
+	if err := os.MkdirAll(localDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	badContent := "some random text that matches no rule or subscription format whatsoever"
+	if err := os.WriteFile(filepath.Join(localDir, "bad.txt"), []byte(badContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+
+[[source]]
+id = "auto-bad"
+file = "local/bad.txt"
+expect = "auto"
+
+[[target]]
+id = "t-copy"
+kind = "copy"
+sources = ["auto-bad"]
+out = "res/bad.txt"
+`
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(cfg)
+	// Build should fail with no-baseline because auto-bad fails structure check on first run
+	_, err = eng.Build(context.Background(), "")
+	if err == nil {
+		t.Fatalf("expected build to fail when auto-detect encounters unrecognized content, got nil")
+	}
+
+	// Cache file should NOT be created
+	cacheFile := filepath.Join(tmpDataDir, "cache/sources/auto-bad.body")
+	if _, err := os.Stat(cacheFile); !os.IsNotExist(err) {
+		t.Errorf("cache file should not exist for unrecognized auto-detect source, got err: %v", err)
+	}
+}
+
 func TestMaskSensitive(t *testing.T) {
 	cases := []struct {
 		input    string
@@ -417,5 +783,102 @@ func TestMaskSensitive(t *testing.T) {
 		if masked != c.expected {
 			t.Errorf("input: %s\nexpected: %s\ngot:      %s", c.input, c.expected, masked)
 		}
+	}
+}
+
+func TestEngine_Target_BOM_Not_Dropping_First_Rule(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		// Return ruleset starting with UTF-8 BOM
+		w.Write([]byte("\xef\xbb\xbfDOMAIN,first-domain.com\nDOMAIN,second-domain.com\n"))
+	}))
+	defer server.Close()
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+concurrency = 1
+
+[[source]]
+id = "bom-ruleset"
+url = "` + server.URL + `"
+expect = "ruleset"
+
+[[target]]
+id = "t-rules"
+kind = "ruleset"
+sources = ["bom-ruleset"]
+out = "results/rules.list"
+`
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	eng := NewEngine(cfg)
+	res, err := eng.Build(context.Background(), "")
+	if err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+
+	outTarget := res.Targets["results/rules.list"]
+	if outTarget.Entries != 2 {
+		t.Errorf("expected 2 entries in ruleset output, got %d", outTarget.Entries)
+	}
+
+	outContent, err := os.ReadFile(filepath.Join(tmpDataDir, "out/current/results/rules.list"))
+	if err != nil {
+		t.Fatalf("read target output: %v", err)
+	}
+	if !strings.Contains(string(outContent), "DOMAIN,first-domain.com") {
+		t.Errorf("first rule with BOM was dropped! Output:\n%s", string(outContent))
+	}
+}
+
+func TestEngine_AutoDetect_RulesetWithClashComment(t *testing.T) {
+	tmpDataDir := t.TempDir()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		// A ruleset that mentions clash keyword in a comment
+		w.Write([]byte("# proxies: none\n# [Proxy] deprecated\nDOMAIN,google.com\nDOMAIN,github.com\n"))
+	}))
+	defer server.Close()
+
+	cfgContent := `
+[general]
+data = "` + tmpDataDir + `"
+concurrency = 1
+
+[[source]]
+id = "s-auto-comment"
+url = "` + server.URL + `"
+expect = "auto"
+
+[[target]]
+id = "t-rules"
+kind = "ruleset"
+sources = ["s-auto-comment"]
+out = "results/auto-rules.list"
+`
+	cfg, err := config.LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	eng := NewEngine(cfg)
+	res, err := eng.Build(context.Background(), "")
+	if err != nil {
+		t.Fatalf("build should succeed for ruleset with clash comment under auto detect, got: %v", err)
+	}
+
+	srcStatus := res.Sources["s-auto-comment"]
+	if srcStatus.Status != "ok" {
+		t.Errorf("expected source status ok, got %q", srcStatus.Status)
+	}
+	if srcStatus.Detected != "ruleset" {
+		t.Errorf("expected detected ruleset, got %q", srcStatus.Detected)
 	}
 }

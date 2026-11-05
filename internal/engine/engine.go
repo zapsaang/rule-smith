@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -126,8 +127,12 @@ func (e *Engine) Build(ctx context.Context, forceTarget string) (*publish.LastRu
 				return nil, fmt.Errorf("target %s: referenced source %q has no data", tgt.ID, srcID)
 			}
 
-			rawCombinedBytes = append(rawCombinedBytes, body...)
-			lines := strings.Split(string(body), "\n")
+			bodyClean := bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
+			if len(rawCombinedBytes) > 0 && !bytes.HasSuffix(rawCombinedBytes, []byte("\n")) {
+				rawCombinedBytes = append(rawCombinedBytes, '\n')
+			}
+			rawCombinedBytes = append(rawCombinedBytes, bodyClean...)
+			lines := strings.Split(string(bodyClean), "\n")
 			for _, l := range lines {
 				l = strings.TrimSpace(l)
 				if l != "" {
@@ -274,10 +279,13 @@ func (e *Engine) processSingleSource(ctx context.Context, src config.Source, for
 
 	uaName := "default"
 	var ua string
-	if src.UA != "" {
-		uaName = src.UA
-		if u, ok := e.cfg.UA[src.UA]; ok {
+	trimmedUA := strings.TrimSpace(src.UA)
+	if trimmedUA != "" {
+		uaName = trimmedUA
+		if u, ok := e.cfg.UA[trimmedUA]; ok {
 			ua = u.UserAgent
+		} else {
+			ua = trimmedUA
 		}
 	}
 
@@ -310,21 +318,25 @@ func (e *Engine) processSingleSource(ctx context.Context, src config.Source, for
 	} else {
 		// Detect kind if auto or empty
 		expectKind := src.Expect
-		if expectKind == "" || expectKind == "auto" {
+		if expectKind == "" || strings.ToLower(expectKind) == "auto" {
 			detectedKind = parse.Detect(raw)
 			if detectedKind != "" {
 				expectKind = detectedKind
+			} else {
+				rejectReason = "rejected-check:bad-structure"
 			}
 		}
 
 		// Hard checks
-		reason, err := check.ValidateContent(raw, expectKind)
-		if err != nil || reason != "" {
-			rejectReason = "rejected-check:" + reason
-		} else {
-			// Volume guardrail
-			if err := guard.CheckVolume(oldBytes, len(raw), force); err != nil {
-				rejectReason = "rejected-shrink"
+		if rejectReason == "" {
+			reason, err := check.ValidateContent(raw, expectKind)
+			if err != nil || reason != "" {
+				rejectReason = "rejected-check:" + reason
+			} else {
+				// Volume guardrail
+				if err := guard.CheckVolume(oldBytes, len(raw), force); err != nil {
+					rejectReason = "rejected-shrink"
+				}
 			}
 		}
 	}

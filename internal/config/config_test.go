@@ -429,3 +429,183 @@ out = "results/out.yaml"
 		t.Errorf("expected error message to mention 'skip_types', got: %v", err)
 	}
 }
+
+func TestLoad_SourceInlineUA(t *testing.T) {
+	cfgContent := `
+[general]
+data = "/tmp"
+
+[ua.clash]
+user_agent = "clash.meta"
+
+[[source]]
+id = "s-preset"
+url = "https://example.com/sub1"
+ua = "clash"
+
+[[source]]
+id = "s-inline"
+url = "https://example.com/sub2"
+ua = "Shadowrocket/2279 CFNetwork/1498.700.2 Darwin/23.6.0"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s-preset", "s-inline"]
+out = "results/sub.txt"
+`
+	cfg, err := LoadString(cfgContent)
+	if err != nil {
+		t.Fatalf("expected inline UA to be valid, got: %v", err)
+	}
+
+	if cfg.Sources[0].UA != "clash" {
+		t.Errorf("expected s-preset UA to be clash, got %q", cfg.Sources[0].UA)
+	}
+	if cfg.Sources[1].UA != "Shadowrocket/2279 CFNetwork/1498.700.2 Darwin/23.6.0" {
+		t.Errorf("expected s-inline UA to be preserved, got %q", cfg.Sources[1].UA)
+	}
+}
+
+func TestLoad_ExpectSubAndYaml(t *testing.T) {
+	for _, expect := range []string{"sub", "yaml", "base64|yaml", "yaml|base64", "SUB", "YAML", "Base64|Yaml"} {
+		cfgContent := `
+[general]
+data = "/tmp"
+
+[[source]]
+id = "s1"
+url = "https://example.com/sub"
+expect = "` + expect + `"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "results/sub.txt"
+`
+		_, err := LoadString(cfgContent)
+		if err != nil {
+			t.Errorf("expected expect=%q to be valid, got error: %v", expect, err)
+		}
+	}
+}
+
+func TestLoad_ExpectWithSpacesAroundPipe(t *testing.T) {
+	for _, expect := range []string{"base64 | yaml", "yaml | base64", " sub ", " base64|yaml ", " YAML | BASE64 "} {
+		cfgContent := `
+[general]
+data = "/tmp"
+
+[[source]]
+id = "s1"
+url = "https://example.com/sub"
+expect = "` + expect + `"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "results/sub.txt"
+`
+		_, err := LoadString(cfgContent)
+		if err != nil {
+			t.Errorf("expected expect=%q with spaces around pipe to be valid, got error: %v", expect, err)
+		}
+	}
+}
+
+func TestLoad_HeaderInjectionReject(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			name: "source inline UA with newline",
+			content: `
+[general]
+data = "/tmp"
+
+[[source]]
+id = "s1"
+url = "https://example.com/sub"
+ua = "EvilUA/1.0\nInjected-Header: evil"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "results/sub.txt"
+`,
+		},
+		{
+			name: "source inline UA with carriage return",
+			content: `
+[general]
+data = "/tmp"
+
+[[source]]
+id = "s1"
+url = "https://example.com/sub"
+ua = "EvilUA/1.0\rInjected-Header: evil"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "results/sub.txt"
+`,
+		},
+		{
+			name: "preset UA with newline",
+			content: `
+[general]
+data = "/tmp"
+
+[ua.evil]
+user_agent = "EvilPreset/1.0\r\nInjected: evil"
+
+[[source]]
+id = "s1"
+url = "https://example.com/sub"
+ua = "evil"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "results/sub.txt"
+`,
+		},
+		{
+			name: "general user_agent with newline",
+			content: `
+[general]
+data = "/tmp"
+user_agent = "EvilGeneral/1.0\nInjected: evil"
+
+[[source]]
+id = "s1"
+url = "https://example.com/sub"
+
+[[target]]
+id = "t1"
+kind = "copy"
+sources = ["s1"]
+out = "results/sub.txt"
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadString(tt.content)
+			if err == nil {
+				t.Fatalf("expected error for header injection in UA, got nil")
+			}
+			if !strings.Contains(err.Error(), "newline") && !strings.Contains(err.Error(), "header") && !strings.Contains(err.Error(), "invalid") {
+				t.Errorf("expected error message to mention invalid characters, got %v", err)
+			}
+		})
+	}
+}

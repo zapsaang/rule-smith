@@ -22,9 +22,14 @@ const (
 
 var envVarPattern = regexp.MustCompile(`\$\{([a-zA-Z0-9_]+)\}`)
 
+func normalizeExpect(e string) string {
+	s := strings.ToLower(strings.TrimSpace(e))
+	return strings.ReplaceAll(s, " ", "")
+}
+
 func isValidExpect(e string) bool {
-	switch strings.ToLower(e) {
-	case "ruleset", "clash", "base64", "surge", "adguard", "auto":
+	switch normalizeExpect(e) {
+	case "ruleset", "clash", "base64", "surge", "adguard", "auto", "sub", "yaml", "base64|yaml", "yaml|base64":
 		return true
 	default:
 		return false
@@ -159,11 +164,22 @@ func (c *Config) applyDefaults() {
 	for i := range c.Sources {
 		if c.Sources[i].Expect == "" {
 			c.Sources[i].Expect = "auto"
+		} else {
+			c.Sources[i].Expect = normalizeExpect(c.Sources[i].Expect)
 		}
 	}
 }
 
 func (c *Config) validate() error {
+	if strings.ContainsAny(c.General.UserAgent, "\r\n\x00") {
+		return fmt.Errorf("general: user_agent contains invalid newline characters")
+	}
+	for name, u := range c.UA {
+		if strings.ContainsAny(u.UserAgent, "\r\n\x00") {
+			return fmt.Errorf("ua %s: user_agent contains invalid newline characters", name)
+		}
+	}
+
 	sourceIDs := make(map[string]bool)
 	for i, s := range c.Sources {
 		if s.ID == "" {
@@ -184,12 +200,12 @@ func (c *Config) validate() error {
 			return fmt.Errorf("source %s: either url or file must be specified", s.ID)
 		}
 		if s.UA != "" {
-			if _, ok := c.UA[s.UA]; !ok {
-				return fmt.Errorf("source %s: referenced ua %q is not defined in [ua]", s.ID, s.UA)
+			if strings.ContainsAny(s.UA, "\r\n\x00") {
+				return fmt.Errorf("source %s: ua contains invalid newline characters", s.ID)
 			}
 		}
 		if !isValidExpect(s.Expect) {
-			return fmt.Errorf("source %s: invalid expect %q (must be one of: ruleset, clash, base64, surge, adguard, auto)", s.ID, s.Expect)
+			return fmt.Errorf("source %s: invalid expect %q (must be one of: ruleset, clash, base64, surge, adguard, auto, sub, yaml, base64|yaml)", s.ID, s.Expect)
 		}
 	}
 
